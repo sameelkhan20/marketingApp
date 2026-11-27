@@ -8,7 +8,7 @@
   <link rel="apple-touch-icon" href="/static/icon.svg?v=1" />
   <meta name="theme-color" content="#f0f2f5" />
   <script src="/static/theme.js?v=1"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <!-- Icon sprite (lucide, 1.5 stroke) -->
@@ -117,13 +117,19 @@
         <!-- ================= NEW PLAN ================= -->
         <section id="view-plan" class="view" hidden>
           <div class="card auto-card" id="auto-card">
-            <div class="card-title">Auto plan <span class="optional">give the budget and the days, the app does the rest</span></div>
+            <div class="card-title">Auto plan <span class="optional">give your costs, budget and days; the app does the rest</span></div>
             <p class="hint" style="margin:0 0 10px">The app picks what to advertise (your catalogue or one product), the country, the audiences, the offer and the ads from your own results, and tells you why. You check it, edit anything, and approve: it is then created on Meta, ready for you to press Start.</p>
             <div class="auto-row">
               <label class="field" id="auto-store-field" hidden><span>Store</span><select id="auto-store"></select></label>
               <label class="field"><span>Total budget</span><div class="affix"><em>PKR</em><input id="auto-budget" type="number" min="1000" step="500" value="100000" /></div></label>
               <label class="field"><span>Run for</span><div class="affix suffix"><input id="auto-days" type="number" min="3" max="90" value="14" /><em>days</em></div></label>
               <label class="field"><span>Max ad cost per order <em class="opt">optional</em></span><div class="affix"><em>PKR</em><input id="auto-limit" type="number" min="1" step="100" placeholder="e.g. 3000" /></div></label>
+            </div>
+            <div class="auto-row auto-costs">
+              <label class="field"><span>Product cost</span><div class="affix"><em>USD</em><input id="auto-cost" type="number" min="0" step="0.01" placeholder="e.g. 40" /></div></label>
+              <label class="field"><span>Packing, branding, other <em class="opt">optional</em></span><div class="affix"><em>USD</em><input id="auto-production" type="number" min="0" step="0.01" placeholder="0" /></div></label>
+              <label class="field"><span>Shipping per order</span><div class="affix"><em>USD</em><input id="auto-shipping" type="number" min="0" step="0.01" placeholder="e.g. 12" /></div></label>
+              <label class="field"><span>Sale price <em class="opt">optional</em></span><div class="affix"><em>USD</em><input id="auto-sale" type="number" min="0" step="0.01" placeholder="from your store" /></div></label>
               <button type="button" class="btn primary" id="btn-auto-plan">Make the best plan</button>
             </div>
             <p class="hint" id="auto-info" style="margin:6px 0 0"></p>
@@ -188,7 +194,10 @@
                   <label class="field"><span>Your cost per item</span>
                     <div class="affix"><em>USD</em><input name="unit_cost_usd" type="number" min="0" step="0.5" placeholder="0" /></div>
                   </label>
-                  <label class="field"><span>Shipping, packing and duties per order</span>
+                  <label class="field"><span>Packing, branding, other</span>
+                    <div class="affix"><em>USD</em><input name="production_cost_usd" type="number" min="0" step="0.5" placeholder="0" /></div>
+                  </label>
+                  <label class="field"><span>Shipping and duties per order</span>
                     <div class="affix"><em>USD</em><input name="shipping_usd" type="number" min="0" step="0.5" placeholder="0" /></div>
                   </label>
                 </div>
@@ -674,6 +683,6 @@
   </dialog>
 
   <div id="toast" role="status" hidden></div>
-  <script src="/static/app.js?v=42"></script>
+  <script src="/static/app.js?v=45"></script>
 </body>
 </html>

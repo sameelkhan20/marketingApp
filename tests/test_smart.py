@@ -17,9 +17,9 @@ from tests.fakes import FakeMeta
 def test_profit_and_break_even():
     e = estimate_orders(280000, "US", "leather_jackets", 120, 30, unit_cost_usd=35, shipping_usd=15,
                         start=date(2026, 6, 1))
-    assert e.margin_usd == 70 and e.break_even_cpa_usd == 70
+    assert e.margin_usd == 66.22 and e.break_even_cpa_usd == 66.22  # 120 - 35 - 15 - fees 3.78
     # from the unrounded order count, so rounding never flips a loss into a profit
-    assert e.profit_usd == pytest.approx(e.assumptions["orders_raw"] * 70 - e.budget_usd, abs=0.05)
+    assert e.profit_usd == pytest.approx(e.assumptions["orders_raw"] * 66.22 - e.budget_usd, abs=0.05)
     assert e.profit_low_usd <= e.profit_usd <= e.profit_high_usd
 
 
@@ -158,8 +158,8 @@ def test_plan_api_accepts_costs(client, auth):
     body = {"budget_pkr": 280000, "country": "US", "product": "Biker jacket", "niche": "leather_jackets",
             "price_usd": 120, "duration_days": 30, "unit_cost_usd": 35, "shipping_usd": 15}
     e = client.post("/api/estimate", json=body, headers=auth).json()
-    assert e["margin_usd"] == 70 and e["season"]["label"]
+    assert e["margin_usd"] == 66.22 and e["season"]["label"]
     p = client.post("/api/plans", json=body, headers=auth).json()
     assert p["inputs"]["unit_cost_usd"] == 35
     t = p["versions"][0]["content"]["monitoring_targets"]
-    assert t["max_cpa_usd"] <= 70 * 0.9 + 0.01  # targets follow the margin
+    assert t["max_cpa_usd"] == 66.22  # ads are stopped where they start losing money

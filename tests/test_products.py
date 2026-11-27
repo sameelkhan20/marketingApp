@@ -151,7 +151,7 @@ def test_sync_keeps_costs_ranks_real_sales_and_plan_uses_product_page(client, au
 
     saved = client.post(f"/api/products/0/costs?key={forge['key']}",
                         json={"price_usd": 110, "cost_usd": 30, "shipping_usd": 15}, headers=auth).json()
-    assert "$65.00" in saved["reason"]
+    assert "$61.51" in saved["reason"]   # 110 - 30 - 15 - fees 3.49
     client.post("/api/brands/0/products/sync", headers=auth)          # reading again keeps the owner's numbers
     again = {x["title"]: x for x in client.get("/api/products?brand_id=0", headers=auth).json()}
     assert again["Blacksmith & Forge Apron"]["cost_usd"] == 30
@@ -236,7 +236,7 @@ def test_ranking_explains_itself():
     gone = products.assess(p(in_stock=0))
     assert proven[1] == "Proven seller" and "$10.00 per sale" in proven[2]
     assert proven[0] > untested[0] > clicks[0] > losing[0] > gone[0]
-    assert untested[1] == "Not tested yet" and "$50.00" in untested[2]
+    assert untested[1] == "Not tested yet" and "$47.09" in untested[2]
 
 
 def test_team_members_cannot_read_products(client, auth):

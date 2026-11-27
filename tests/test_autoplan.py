@@ -215,14 +215,14 @@ def test_own_results_beat_an_unproven_benchmark(connected):
         s.query(AccountStat).filter(AccountStat.country == "GB").delete(); s.commit()
         code, why = autoplan._country(s, 0, 300000, 14, "other", 80.0)
     head = why.split(";")[0]          # the chosen market's own line
-    assert code == "GB" and "cut by 30%" in head and "United States ~4 (your own results)" in why
+    assert code == "GB" and "cut by 30%" in head and "(half your results)" in why
     # with decent US results of its own, the US wins over the cut UK benchmark
     with get_session() as s:
         us = s.get(AccountStat, "US")
         us.cvr, us.purchases, us.revenue_usd, us.cpm_usd, us.ctr = 0.03, 40, 3200, 12, 0.03
         s.commit()
         code, why = autoplan._country(s, 0, 300000, 14, "other", 80.0)
-    assert code == "US" and "your own results" in why.split(";")[0]
+    assert code == "US" and "half your results" in why.split(";")[0]
 
 
 def test_an_empty_product_set_is_never_chosen(connected, monkeypatch):

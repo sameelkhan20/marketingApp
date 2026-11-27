@@ -86,6 +86,12 @@ def sync_account(session: Session, token: str, account_id: str, years: int = 2, 
 
     rows = client.insights_by_country(act, since.isoformat(), until.isoformat())
     stats = aggregate(rows, currency)
+    recent = aggregate(client.insights_by_country(act, (until - timedelta(days=90)).isoformat(), until.isoformat()),
+                       currency)
+    for c, st in stats.items():
+        r = recent.get(c, {})
+        st.update({f"recent_{k}": r.get(k, 0)
+                   for k in ("spend_usd", "impressions", "clicks", "purchases", "revenue_usd")})
 
     if brand_id:
         session.query(StoreStat).filter(StoreStat.brand_id == int(brand_id)).delete()

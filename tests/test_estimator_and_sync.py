@@ -51,11 +51,19 @@ def test_account_history_overrides_benchmark():
         for c, st in stats.items():
             s.add(AccountStat(country=c, since="2024-11-23", until="2026-11-23", **st))
         s.commit()
+    ov = account_overrides("US", "leather_jackets", 120)         # no recent sales yet: half and half
+    assert ov["tier"] == "thin" and ov["source"].startswith("account_history")
+    assert account_overrides("GB", "leather_jackets")["tier"] == "thin"
+    with get_session() as s:                                      # 30+ purchases in 90 days: its own numbers only
+        us = s.get(AccountStat, "US")
+        us.recent_spend_usd, us.recent_impressions, us.recent_clicks = 1200, 60000, 780
+        us.recent_purchases, us.recent_revenue_usd = 40, 5600
+        s.commit()
     ov = account_overrides("US", "leather_jackets", 120)
-    assert ov["confidence"] == "high" and ov["source"].startswith("account_history")
-    assert account_overrides("GB", "leather_jackets") is None   # < 10k impressions
+    assert ov["tier"] == "established" and ov["confidence"] == "high" and ov["cpm_usd"] == 20.0
     e = estimate_orders(200000, "US", "leather_jackets", 120, 30, overrides=ov)
     assert e.source.startswith("account_history") and e.confidence == "high"
+    assert e.assumptions["data_label"] == "Based on your own results"
     with get_session() as s:
         s.query(AccountStat).delete()
         s.commit()

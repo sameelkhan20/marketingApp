@@ -272,6 +272,7 @@ class PlanRequest(BaseModel):
     landing_url: str = Field(default="", max_length=500)      # the product page the ads open (else the store URL)
     extra: str = Field(default="", max_length=600)            # anything else the owner wants the plan to use
     unit_cost_usd: float = Field(ge=0, default=0)   # what one item costs you
+    production_cost_usd: float = Field(ge=0, default=0)   # packing, branding, custom work per order
     shipping_usd: float = Field(ge=0, default=0)    # shipping + packing per order
 
 
@@ -292,6 +293,11 @@ def _policy(p: Plan) -> list[dict]:
         return check_plan(p.versions[-1].content if p.versions else {}, p.brief or {}, p.niche, p.product)
     except Exception:  # a check must never stop a plan from opening
         return []
+
+
+def _test_limit(p) -> int:
+    from .economics import test_limit_pkr
+    return test_limit_pkr(p.estimate or {}) if ((p.estimate or {}).get("verdict") or {}).get("level") == "red" else 0
 
 
 def _plan_out(p: Plan) -> dict:
@@ -318,8 +324,10 @@ def _plan_out(p: Plan) -> dict:
             "landing_url": (p.brief or {}).get("landing_url", ""),
             "unit_cost_usd": (p.estimate or {}).get("assumptions", {}).get("unit_cost_usd", 0),
             "shipping_usd": (p.estimate or {}).get("assumptions", {}).get("shipping_usd", 0),
+            "production_cost_usd": (p.estimate or {}).get("assumptions", {}).get("production_cost_usd", 0),
         },
         "estimate": p.estimate,
+        "test_limit_pkr": _test_limit(p),
         "versions": [
             {"version": v.version, "source": v.source, "note": v.note,
              "created_at": v.created_at.isoformat(), "content": v.content}
@@ -342,7 +350,7 @@ def meta():
     }
 
 
-def _estimate(req: PlanRequest) -> dict:
+def _estimate(req: PlanRequest, store: dict | None = None) -> dict:
     with get_session() as s:
         cal = outcomes.calibration_factor(s, req.country, req.brand_id, req.niche)
     overrides = account_overrides(req.country, req.niche, req.price_usd, req.brand_id)
@@ -353,6 +361,7 @@ def _estimate(req: PlanRequest) -> dict:
             req.budget_pkr, req.country, req.niche, req.price_usd, req.duration_days,
             overrides=overrides, calibration=cal,
             unit_cost_usd=req.unit_cost_usd, shipping_usd=req.shipping_usd, delivery_days=req.delivery_days,
+            production_cost_usd=req.production_cost_usd, store=store,
         )
     except KeyError as ex:
         raise HTTPException(400, str(ex))
@@ -370,13 +379,21 @@ def create_plan(req: PlanRequest):
 
 
 AUTO_KEYS = ("scope", "product_set_id", "product_set_name", "catalog_id", "decisions", "based_on", "ideas",
-             "max_cpa_pkr")
+             "max_cpa_pkr", "scan_url")
 
 
 def _create_plan(req: PlanRequest, extra: dict | None = None) -> dict:
     """extra: what the auto plan decided (scope, product set, decisions), kept with the brief."""
     extra = {k: v for k, v in (extra or {}).items() if k in AUTO_KEYS}
-    e = _estimate(req)
+    from . import brands as _brands
+    from . import store_score
+    # the page the ads open; a catalogue has many, so the auto plan names one to read
+    scan_url = (extra.get("scan_url") if extra.get("scope") == "catalogue" else req.landing_url) or extra.get("scan_url")
+    if not scan_url:
+        with get_session() as s:
+            if _brands.exists(s, req.brand_id):
+                scan_url = _brands.settings_for(s, req.brand_id).get("store_url", "")
+    e = _estimate(req, store_score.scan(scan_url))
     limit_pkr = extra.get("max_cpa_pkr")
     limit_usd = round(limit_pkr / e["assumptions"]["pkr_per_usd"], 2) if limit_pkr else 0
 
@@ -397,10 +414,18 @@ def _create_plan(req: PlanRequest, extra: dict | None = None) -> dict:
         except Exception as ex:  # surfaces API/key problems to the UI
             raise HTTPException(502, f"Plan generation failed: {ex}")
 
-        if limit_usd:  # the owner's limit is the plan's cost target, whatever the writer proposed
-            content["monitoring_targets"] = {**content.get("monitoring_targets", {}), "max_cpa_usd": limit_usd}
-            content["kill_rules"] = [f"Stop an ad set that spends PKR {limit_pkr:,} without an order, or whose orders "
-                                     f"cost more than PKR {limit_pkr:,} each."] + list(content.get("kill_rules", []))
+        # ads are judged against the owner's limit, else break-even (above it they lose money; the 65% target is
+        # the goal, not the point to stop at), whatever the writer proposed
+        cap_usd = limit_usd or e.get("break_even_cpa_usd") or 0
+        if cap_usd:
+            cap = f"PKR {limit_pkr:,}" if limit_usd else f"${cap_usd:.2f}"
+            content["monitoring_targets"] = {**content.get("monitoring_targets", {}), "max_cpa_usd": cap_usd}
+            content["kill_rules"] = [f"Stop an ad set that spends {cap} without an order, or whose orders cost "
+                                     f"more than {cap} each."] + list(content.get("kill_rules", []))
+        if limit_pkr:  # say how the limit compares with this plan's own estimate
+            from .autoplan import limit_view
+            extra["decisions"] = [{**d, "why": limit_view(req.budget_pkr, limit_pkr, e["cpa_pkr"])}
+                                  if d.get("topic") == "Your cost limit" else d for d in extra.get("decisions", [])]
 
         # remember which rules shaped an AI plan, so approval and results credit only those
         e = {**e, "rules_used": [] if str(content.get("summary", "")).startswith("[TEMPLATE") else [r.id for r in rule_rows]}
@@ -424,6 +449,10 @@ class AutoPlanRequest(BaseModel):
     budget_pkr: float = Field(gt=0)
     duration_days: int = Field(ge=3, le=90, default=14)
     max_cost_per_order_pkr: float | None = Field(default=None, gt=0, le=10_000_000)   # optional: ad cost limit
+    unit_cost_usd: float = Field(ge=0, le=100000, default=0)
+    production_cost_usd: float = Field(ge=0, le=100000, default=0)
+    shipping_usd: float = Field(ge=0, le=100000, default=0)
+    sale_price_usd: float | None = Field(default=None, gt=0, le=100000)   # what the customer really pays
 
 
 @app.post("/api/plans/auto")
@@ -435,7 +464,9 @@ def auto_plan(req: AutoPlanRequest):
         if not brands.exists(s, req.brand_id):
             raise HTTPException(400, "That store does not exist")
         try:
-            d = decide(s, req.brand_id, req.budget_pkr, req.duration_days, req.max_cost_per_order_pkr)
+            d = decide(s, req.brand_id, req.budget_pkr, req.duration_days, req.max_cost_per_order_pkr,
+                       costs={"unit_cost_usd": req.unit_cost_usd, "production_cost_usd": req.production_cost_usd,
+                              "shipping_usd": req.shipping_usd}, sale_price=req.sale_price_usd)
         except AutoPlanError as ex:
             raise HTTPException(400, str(ex))
     try:
@@ -521,13 +552,30 @@ def edit_plan(plan_id: int, req: EditRequest):
 
 
 @app.post("/api/plans/{plan_id}/approve")
-def approve_plan(plan_id: int):
+def approve_plan(plan_id: int, request: Request, test: bool = False):
+    """test=true: the owner knowingly runs a No-Go plan as a small test (budget within the "Test" tier)."""
     with get_session() as s:
         p = s.get(Plan, plan_id)
         if not p:
             raise HTTPException(404, "Plan not found")
         if p.status != "draft":
             raise HTTPException(400, f"Only draft plans can be approved (this one is {p.status}).")
+        v = (p.estimate or {}).get("verdict") or {}
+        if v.get("level") == "red":
+            if not test:
+                raise HTTPException(400, f"Approval is off for a No-Go plan. {v.get('headline', '')}")
+            if not (getattr(request.state, "user", None) or {}).get("is_superuser"):
+                raise HTTPException(403, "Only the owner can run a No-Go plan as a test")
+            from .economics import test_limit_pkr
+            limit = test_limit_pkr(p.estimate)
+            if not limit:
+                raise HTTPException(400, "A test makes no sense here: an order loses money even without ads. "
+                                         "Fix the price or the costs first.")
+            if p.budget_pkr > limit:
+                raise HTTPException(400, f"A test may spend up to PKR {limit:,}. This plan has PKR {p.budget_pkr:,.0f}: "
+                                         "make a plan with a smaller budget.")
+            from .economics import test_stop_cpa
+            p.estimate = {**p.estimate, "test_run": True, "test_stop_cpa_usd": test_stop_cpa(p.estimate)}
         p.status = "approved"
         s.commit()
         if len(p.versions) == 1:

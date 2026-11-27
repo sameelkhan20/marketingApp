@@ -42,6 +42,10 @@ def check_launch(session: Session, client: MetaClient, launch: Launch, currency:
     targets = content.get("monitoring_targets", {})
     if (getattr(plan, "brief", None) or {}).get("max_cpa_pkr"):
         targets = {**targets, "strict_cpa": True}   # the owner's own limit: no slack
+    elif (getattr(plan, "estimate", None) or {}).get("test_run"):
+        from .economics import test_stop_cpa
+        if stop := test_stop_cpa(plan.estimate):   # a test runs to learn the real cost: judge it against that
+            targets = {**targets, "max_cpa_usd": max(float(targets.get("max_cpa_usd") or 0), stop), "min_roas": 0}
 
     camp = client.campaign_status(launch.campaign_id)
     adsets, ads = client.campaign_objects(launch.campaign_id)

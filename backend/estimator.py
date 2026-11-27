@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 
 from .benchmarks import get_country, get_niche, price_multiplier
-from . import fx
+from . import economics, fx
 
 # How much of the budget is burned on learning/testing before efficient delivery.
 TESTING_WASTE = 0.15
@@ -43,6 +43,11 @@ class Estimate:
     profit_low_usd: float | None = None
     profit_high_usd: float | None = None
     season: dict = field(default_factory=dict)
+    # the money verdict (backend/economics.py)
+    fees_usd: float = 0.0
+    target_cpa_usd: float = 0.0
+    verdict: dict = field(default_factory=dict)
+    budget_tiers: list = field(default_factory=list)
 
 
 def estimate_orders(
@@ -57,6 +62,8 @@ def estimate_orders(
     shipping_usd: float = 0.0,
     start: date | None = None,
     delivery_days: int = 0,
+    production_cost_usd: float = 0.0,
+    store: dict | None = None,
 ) -> Estimate:
     """calibration: (factor, samples) from past launches in this country; multiplies the order estimate."""
     c = get_country(country)
@@ -76,6 +83,13 @@ def estimate_orders(
         cvr = overrides.get("cvr", cvr)
         source = overrides.get("source", "account_history")
         confidence = overrides.get("confidence", "high")
+
+    # How much of the conversion rate is a guess decides how much the store check may lower it.
+    tier = overrides.get("tier", "established") if overrides else "new"
+    store = store or {}
+    guess_share = {"new": 1.0, "thin": 0.5}.get(tier, 0.0)
+    store_factor = 1 - (1 - float(store.get("factor", 1.0))) * guess_share
+    cvr *= store_factor
 
     # Season: auction prices and this category's demand over the campaign's own days (it starts after launch).
     from .seasonality import season_factors
@@ -126,21 +140,26 @@ def estimate_orders(
     if orders <= 0:
         warnings.append("No orders can be expected with these numbers: the cost per order cannot be estimated.")
 
-    # Profit per order = price - product cost - shipping. Break-even cost per order = that margin.
-    margin = round(price_usd - unit_cost_usd - shipping_usd, 2) if (unit_cost_usd or shipping_usd) else 0.0
+    # Profit per order after product, production, shipping and payment fees; ads may cost at most that.
+    money = economics.per_order(price_usd, unit_cost_usd, production_cost_usd, shipping_usd)
+    margin = money["margin_usd"]
     profit = profit_lo = profit_hi = None
-    if unit_cost_usd or shipping_usd:
+    if money["costed"]:
         # from the unrounded order counts: rounding 0.7 orders up to 1 must not turn a loss into a profit
         profit = round(orders * margin - budget_usd, 2)
         profit_lo = round(max(orders * (1 - spread), 0) * margin - budget_usd, 2)
         profit_hi = round(orders * (1 + spread) * margin - budget_usd, 2)
         if margin <= 0:
-            warnings.append(f"Price ${price_usd:.2f} does not cover cost and shipping: "
-                            "every order loses money.")
+            warnings.append(f"Price ${price_usd:.2f} does not cover your costs and fees: every order loses money.")
         elif orders <= 0 or cpa > margin:
             warnings.append(f"At about ${cpa:.2f} per order this plan loses ${cpa - margin:.2f} on each order "
-                            f"(you keep ${margin:.2f} after cost and shipping). Raise the price, cut cost, "
+                            f"(you keep ${margin:.2f} after costs and fees). Raise the price, cut cost, "
                             "or treat it as a test to find cheaper audiences.")
+    verdict = economics.verdict(money, cpa, orders, cvr, budget_usd, price_usd,
+                                unit_cost_usd + production_cost_usd + shipping_usd, store.get("fixes", []))
+    data_label = {"established": "Based on your own results",
+                  "thin": "Half your results, half benchmark: a rough guess",
+                  "new": "Only a rough guess (benchmarks and season)"}[tier]
 
     return Estimate(
         budget_pkr=budget_pkr,
@@ -161,7 +180,11 @@ def estimate_orders(
         source=source,
         warnings=warnings,
         margin_usd=margin,
-        break_even_cpa_usd=margin if margin > 0 else 0.0,
+        break_even_cpa_usd=money["break_even_cpa_usd"],
+        fees_usd=money["fees_usd"],
+        target_cpa_usd=money["target_cpa_usd"],
+        verdict=verdict,
+        budget_tiers=economics.budget_tiers(cpa, duration_days, rate),
         profit_usd=profit,
         profit_low_usd=profit_lo,
         profit_high_usd=profit_hi,
@@ -178,6 +201,14 @@ def estimate_orders(
             "calibration_samples": cal_samples,
             "unit_cost_usd": unit_cost_usd,
             "shipping_usd": shipping_usd,
+            "production_cost_usd": production_cost_usd,
+            "payment_fee_pct": economics.FEE_PCT * 100,
+            "payment_fee_fixed_usd": economics.FEE_FIXED,
+            "data_tier": tier,
+            "data_label": data_label,
+            "store_factor": round(store_factor, 3),
+            "store_checked": bool(store.get("checked")),
+            "store_fixes": store.get("fixes", []),
         },
     )
 

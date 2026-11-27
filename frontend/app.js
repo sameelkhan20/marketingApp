@@ -176,6 +176,7 @@ function formInputs() {
     duration_days: +fd.get("duration_days"),
     unit_cost_usd: +fd.get("unit_cost_usd") || 0,
     shipping_usd: +fd.get("shipping_usd") || 0,
+    production_cost_usd: +fd.get("production_cost_usd") || 0,
     offer: (fd.get("offer") || "").trim(),
     usp: (fd.get("usp") || "").trim(),
     delivery_days: +fd.get("delivery_days") || 0,
@@ -190,6 +191,7 @@ function formInputs() {
 function fillForm(inputs) {
   const f = $("#plan-form");
   f.elements.unit_cost_usd.value = ""; f.elements.shipping_usd.value = ""; f.elements.category_note.value = "";
+  f.elements.production_cost_usd.value = "";
   f.elements.landing_url.value = "";
   for (const k of ["offer", "usp", "delivery_days", "returns", "social_proof", "extra"]) f.elements[k].value = "";
   f.elements.price_usd.dataset.touched = "1";  // a saved plan's price is a real choice
@@ -241,6 +243,7 @@ function newPlan() {
   const f = $("#plan-form");
   f.elements.product.value = "";
   f.elements.category_note.value = "";
+  for (const k of ["unit_cost_usd", "production_cost_usd", "shipping_usd"]) f.elements[k].value = "";
   f.elements.landing_url.value = "";
   delete f.elements.price_usd.dataset.touched;  // a new plan gets the category's usual price again
   delete f.elements.niche.dataset.touched;
@@ -468,7 +471,7 @@ function renderEstimate(e) {
   const hasProfit = e.profit_usd !== null && e.profit_usd !== undefined;
   $("#est-profit").hidden = !hasProfit;
   if (hasProfit) {
-    $("#est-margin").innerHTML = `${fmt.usd(e.margin_usd)}<small>after cost and shipping</small>`;
+    $("#est-margin").innerHTML = `${fmt.usd(e.margin_usd)}<small>after costs and payment fees</small>`;
     $("#est-breakeven").innerHTML = `${fmt.usd(e.break_even_cpa_usd)}<small>${e.cpa_usd > e.break_even_cpa_usd ? "estimate is above it" : "estimate is below it"}</small>`;
     const p = e.profit_usd;
     $("#est-profit-v").innerHTML = `<span class="${p < 0 ? "neg" : "pos"}">${p < 0 ? "−" : ""}${fmt.usd(Math.abs(p))}</span><small>${fmt.usd(e.profit_low_usd)} to ${fmt.usd(e.profit_high_usd)}</small>`;
@@ -525,6 +528,19 @@ function showPlanTop() {
 }
 $("#btn-manual").addEventListener("click", () => { MANUAL = !MANUAL; showPlanTop(); });
 
+// A No-Go plan cannot be approved; the owner may still run it as a small test (budget within the "Test" tier).
+function canTest(plan) {
+  return plan.estimate?.verdict?.level === "red" && ME?.is_superuser && plan.test_limit_pkr > 0
+    && plan.inputs.budget_pkr <= plan.test_limit_pkr;
+}
+function approveButton(plan) {
+  const btn = $("#btn-approve"), noGo = plan.estimate?.verdict?.level === "red";
+  btn.innerHTML = `${icon("check")}${canTest(plan) ? "Run as small test" : "Approve plan"}`;
+  btn.disabled = noGo && !canTest(plan);
+  btn.title = !noGo ? "" : canTest(plan) ? "This plan is expected to lose money: run it only to learn"
+    : "Approval is off for a No-Go plan: see the reasons below";
+}
+
 function renderAutoWhy(plan) {
   const box = $("#auto-why"), a = plan.auto;
   box.hidden = !a;
@@ -561,6 +577,7 @@ function renderPlan(plan) {
   const st = $("#plan-status");
   st.textContent = fmt.label(plan.status); st.className = `tag ${plan.status}`;
   $("#btn-approve").hidden = plan.status !== "draft";
+  approveButton(plan);
   $("#btn-edit").hidden = plan.status === "launched" || plan.status === "launching";
   $("#btn-launch").hidden = plan.status !== "approved";
   $("#btn-delete-plan").hidden = ["launched", "launching"].includes(plan.status) || (plan.launches || []).length > 0;
@@ -772,9 +789,13 @@ $("#btn-save-edit").addEventListener("click", async () => {
 $("#btn-approve").addEventListener("click", async () => {
   const btn = $("#btn-approve");
   if (btn.disabled) return;
+  const test = canTest(currentPlan);
+  if (test && !(await ask("Run a No-Go plan as a test?",
+    `It is expected to lose money: ${currentPlan.estimate.verdict.headline} Expected total loss about ${fmt.usd(currentPlan.estimate.verdict.loss_usd)}. Run it only to learn the real cost per order.`,
+    "Run the test", true))) return;
   btn.disabled = true;
   try {
-    const plan = await api(`/api/plans/${currentPlan.id}/approve`, { method: "POST" });
+    const plan = await api(`/api/plans/${currentPlan.id}/approve${test ? "?test=true" : ""}`, { method: "POST" });
     renderPlan(plan);
     if (!ME?.is_superuser) { toast("Approved. The owner creates it on Meta."); return; }
     const r = await api(`/api/plans/${plan.id}/readiness`).catch(() => ({ ready: false }));
@@ -784,7 +805,7 @@ $("#btn-approve").addEventListener("click", async () => {
     if (currentPlan?.id === plan.id) renderPlan(out);
     toast("Approved and created on Meta, paused. Press Start when you are ready.");
   } catch (e) { toast(e.message, true); }
-  finally { btn.disabled = false; btn.textContent = "Approve"; }
+  finally { if (currentPlan) approveButton(currentPlan); }
 });
 // ---------- creatives (AI images) ----------
 
@@ -1997,12 +2018,16 @@ $("#btn-auto-plan").addEventListener("click", async () => {
   const budget = +$("#auto-budget").value, days = +$("#auto-days").value;
   if (!(budget >= 1000)) { info.textContent = "Enter a budget of at least PKR 1,000."; return; }
   if (!(days >= 3 && days <= 90)) { info.textContent = "Run it for 3 to 90 days."; return; }
+  const num = (id) => +$(id).value || 0;
+  if (!(num("#auto-cost") > 0)) { info.textContent = "Enter your product cost, so the app can tell you if the ads make money."; $("#auto-cost").focus(); return; }
   btn.disabled = true; btn.innerHTML = `<span class="spin"></span>Working it out`;
   info.textContent = "Reading your results, catalogue and ads, choosing what and where, and writing the plan (about a minute)";
   try {
     const p = await api("/api/plans/auto", { method: "POST",
       body: { brand_id: +($("#auto-store").value || 0), budget_pkr: budget, duration_days: days,
-              ...(+$("#auto-limit").value > 0 ? { max_cost_per_order_pkr: +$("#auto-limit").value } : {}) } });
+              unit_cost_usd: num("#auto-cost"), production_cost_usd: num("#auto-production"), shipping_usd: num("#auto-shipping"),
+              ...(num("#auto-sale") > 0 ? { sale_price_usd: num("#auto-sale") } : {}),
+              ...(num("#auto-limit") > 0 ? { max_cost_per_order_pkr: num("#auto-limit") } : {}) } });
     info.textContent = "";
     await openPlan(p.id);
     window.scrollTo({ top: 0 });
@@ -2022,7 +2047,22 @@ function glanceHtml(plan, c) {
   const hooks = (c.creatives || []).map((cr) => cr.hook).filter(Boolean).slice(0, 4);
   const profit = e.profit_usd !== null && e.profit_usd !== undefined
     ? `<li><span>Profit after ads</span><b>${e.profit_usd >= 0 ? "about " : ""}${fmt.usd(e.profit_usd)}</b></li>` : "";
-  return `<div class="glance">
+  const v = e.verdict || {};
+  const banner = v.level ? `<div class="verdict ${esc(v.level)}"><b>${esc(v.headline)}</b>${
+    (v.details || []).length ? `<ul>${v.details.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}${
+    v.level !== "red" ? "" : e.test_run ? `<p><b>Running as a small test, approved by the owner.</b></p>`
+      : !plan.test_limit_pkr ? "" : inp.budget_pkr <= plan.test_limit_pkr ? `<p>The owner can still run it as a small test, only to learn the real cost.</p>`
+      : `<p>A small test is possible with a budget up to <b>${fmt.pkr(plan.test_limit_pkr)}</b>: make a plan with that budget or less.</p>`}</div>` : "";
+  const money = e.verdict && v.level !== "none" ? `
+      <li><span>You earn per order</span><b>${fmt.usd(e.margin_usd)}</b><em>after product, packing, shipping and payment fees (${fmt.usd(e.fees_usd)})</em></li>
+      <li><span>Ad cost per order</span><b>expected ${fmt.usd(e.cpa_usd)}</b><em>break-even ${fmt.usd(e.break_even_cpa_usd)} · target ${fmt.usd(e.target_cpa_usd)}</em></li>` : "";
+  const tiers = (e.budget_tiers || []).length ? `<div class="tiers"><div class="panel-title">Recommended budget for this product</div>
+    <table><tbody>${e.budget_tiers.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td>${fmt.int(x.orders)} orders</td>
+      <td class="num"><b>${fmt.pkr(x.budget_pkr)}</b> <span class="sub">${fmt.usd(x.budget_usd)}</span></td><td class="sub">${esc(x.goal)}</td></tr>`).join("")}</tbody></table>
+    <p class="sub">${v.level === "red" ? "At the expected cost these budgets would lose money: fix the plan first." : "Based on the expected ad cost per order."}</p></div>` : "";
+  const trust = a.data_label ? `<p class="sub">${esc(a.data_label)}${(a.store_fixes || []).length
+    ? `. Store page (a guess from its source): ${esc(a.store_fixes.join("; "))}` : ""}</p>` : "";
+  return `${banner}<div class="glance">
     <div class="panel-title">Plan in short</div>
     <ul class="glance-list">
       <li><span>What</span><b>${esc(what)}</b></li>
@@ -2031,13 +2071,16 @@ function glanceHtml(plan, c) {
       <li><span>Orders expected</span><b>${esc(e.orders_low)} to ${esc(e.orders_high)}, most likely ${esc(e.orders_expected)}</b><em>about ${fmt.pkr(e.cpa_pkr)} of ads per order; one order sells for ${fmt.usd(inp.price_usd)}</em></li>
       ${limit ? `<li><span>Your limit per order</span><b>${fmt.pkr(limit)} of ads at most</b><em>${e.cpa_pkr > limit
         ? "The estimate is above your limit: Meta may spend less and bring fewer orders" : "The estimate is within your limit"}</em></li>` : ""}
+      ${money}
       ${profit}
       <li><span>Who sees it</span><b>${(c.ad_sets || []).map((x) => `${esc(x.name)} (${esc(x.daily_budget_pct)}%)`).join(", ")}</b></li>
       <li><span>The ads say</span><b>${hooks.map((h) => `“${esc(h)}”`).join("<br>")}</b></li>
       <li><span>Safety</span><b>${limit ? "Meta is told to keep to your limit. " : ""}The app alerts you when one order costs more than ${
-        limit ? fmt.pkr(limit) : fmt.usd(t.max_cpa_usd)}</b><em>it stops such ads itself only if Automation is on</em></li>
+        limit ? fmt.pkr(limit) : fmt.usd(e.test_run && e.test_stop_cpa_usd ? e.test_stop_cpa_usd : t.max_cpa_usd)}</b><em>${
+        e.test_run && !limit ? "higher during the test, so the ads get a chance to show their real cost; " : ""}it stops such ads itself only if Automation is on</em></li>
     </ul>
-  </div>`;
+    ${trust}
+  </div>${tiers}`;
 }
 
 $("#plan-view").addEventListener("click", (ev) => {

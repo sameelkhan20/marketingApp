@@ -297,13 +297,16 @@ def assess(p: StoreProduct) -> tuple[float, str, str]:
     m = p.meta or {}
     spend, clicks, sales = float(m.get("spend_usd", 0)), int(m.get("clicks", 0)), int(m.get("purchases", 0))
     price, cost, ship = float(p.price_usd or 0), float(p.cost_usd or 0), float(p.shipping_usd or 0)
-    margin = price - cost - ship if price and (cost or ship) else None
+    from .economics import per_order
+    money = per_order(price, cost, 0, ship)
+    margin = money["margin_usd"] if money["costed"] else None
     cpa = spend / sales if sales else None
 
     if not p.in_stock:
         return -1000, "Out of stock", "Not in stock on the site: advertising it wastes clicks."
     if margin is not None and margin <= 0:
-        return -500, "Loses money", f"Price ${price:.2f} does not cover cost and shipping (${cost + ship:.2f})."
+        return -500, "Loses money", (f"Price ${price:.2f} does not cover cost and shipping (${cost + ship:.2f}) "
+                                     f"plus payment fees (${money['fees_usd']:.2f}).")
     if sales >= 2 and (margin is None or cpa < margin):
         extra = f", keeping about ${margin - cpa:.2f} per order after ads" if margin is not None else ""
         return 1000 + sales * 10 + (margin - cpa if margin else 0), "Proven seller", \

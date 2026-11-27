@@ -48,7 +48,8 @@ def _ads_copy(vals: dict) -> list[str]:
 
 def _page_facts(url: str) -> dict:
     """The product page: its description, and the visible lines about delivery, returns, reviews and offers."""
-    if not url:
+    from .store_score import public_address
+    if not url or not public_address(url):
         return {}
     try:
         r = requests.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; AdsPlanner brief reader)"}, timeout=20)

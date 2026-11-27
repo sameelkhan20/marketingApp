@@ -41,7 +41,7 @@ def _price(session: Session, brand_id: int, items: list[dict], niche: str) -> tu
 
 
 def _country_options(session: Session, brand_id: int, budget_pkr: float, days: int, niche: str,
-                     price: float) -> list[tuple[float, str, str]]:
+                     price: float, store: dict | None = None) -> list[tuple[float, str, str]]:
     """[(orders expected, country, source)] for every candidate market, best first."""
     from .benchmarks import COUNTRY_BENCHMARKS
     from .db import stat_rows
@@ -53,12 +53,14 @@ def _country_options(session: Session, brand_id: int, budget_pkr: float, days: i
     for c in sorted(have | set(TARGET_MARKETS)):
         ov = account_overrides(c, niche, price, brand_id)
         cal = (1.0, 0) if ov else calibration_factor(session, c, brand_id, niche)
-        e = estimate_orders(budget_pkr, c, niche, price, days, overrides=ov, calibration=cal)
+        e = estimate_orders(budget_pkr, c, niche, price, days, overrides=ov, calibration=cal, store=store)
         orders = float(e.assumptions.get("orders_raw") or 0)
         if not ov and cal[1] == 0:
             # a market the store has never proven: a generic benchmark is not as good as its own results
             orders *= UNPROVEN_DISCOUNT
             source = "benchmark, cut by 30% because you have no results there yet"
+        elif ov and ov.get("tier") == "thin":
+            source = "half your results, half benchmark"
         else:
             source = "your own results"
         best.append((orders, c, source))
@@ -85,6 +87,7 @@ def _facts(budget_pkr: float, days: int, items: list[dict], sets: list[dict], ma
     from datetime import date, timedelta
 
     from .benchmarks import COUNTRY_BENCHMARKS, get_country
+    from .economics import per_order
     from .fx import pkr_per_usd
     from .seasonality import events
     total_units = sum(int(i["meta"].get("store_units") or 0) for i in items)
@@ -102,7 +105,7 @@ def _facts(budget_pkr: float, days: int, items: list[dict], sets: list[dict], ma
                         "units_total": total_units},
         "products": [{"key": i["key"], "title": i["title"], "category": i.get("site_category") or i.get("kind") or "",
                       "price_usd": i.get("price_usd") or i.get("site_price") or 0,
-                      "margin_usd": round(i["price_usd"] - i["cost_usd"] - i["shipping_usd"], 2)
+                      "margin_usd": per_order(i["price_usd"], i["cost_usd"], 0, i["shipping_usd"])["margin_usd"]
                       if i.get("price_usd") and (i.get("cost_usd") or i.get("shipping_usd")) else None,
                       "store_units_sold": int(i["meta"].get("store_units") or 0),
                       "share_of_store_sales_pct": round(100 * int(i["meta"].get("store_units") or 0) / total_units, 1)
@@ -154,22 +157,14 @@ profitable sales. Think like a manager, using only the numbers given:
 - Never write ids or keys in why_what, why_country, strategy or other_ideas: use names the owner knows."""
 
 
-def _limit_view(session: Session, brand_id: int, budget_pkr: float, days: int, country: str, niche: str,
-                price: float, limit_pkr: float) -> str:
+def limit_view(budget_pkr: float, limit_pkr: float, cpa_pkr: float) -> str:
     """Honest view of the owner's cost limit against what the numbers expect."""
-    from .estimator import estimate_orders
-    from .history import account_overrides
-    from .outcomes import calibration_factor
-    ov = account_overrides(country, niche, price, brand_id)
-    cal = (1.0, 0) if ov else calibration_factor(session, country, brand_id, niche)
-    e = estimate_orders(budget_pkr, country, niche, price, days, overrides=ov, calibration=cal)
-    needed = int(budget_pkr // limit_pkr)
-    base = f"To spend the whole budget within your limit needs about {needed} orders. "
-    if not e.cpa_pkr:
+    base = f"To spend the whole budget within your limit needs about {int(budget_pkr // limit_pkr)} orders. "
+    if not cpa_pkr:
         return base + "There is not enough data yet to say what one order will cost."
-    if e.cpa_pkr <= limit_pkr:
-        return base + f"The estimate is about PKR {e.cpa_pkr:,.0f} per order, within your limit."
-    return base + (f"Warning: the estimate is about PKR {e.cpa_pkr:,.0f} per order, above your limit. Meta is told to "
+    if cpa_pkr <= limit_pkr:
+        return base + f"The estimate is about PKR {cpa_pkr:,.0f} per order, within your limit."
+    return base + (f"Warning: the estimate is about PKR {cpa_pkr:,.0f} per order, above your limit. Meta is told to "
                    "keep to your limit, so it may spend only part of the budget and bring fewer orders.")
 
 
@@ -268,7 +263,8 @@ def _rule(facts: dict, sets: list[dict], items: list[dict], markets: list) -> di
             "why_what": (sellable[0] if sellable else items[0])["reason"]}
 
 
-def decide(session: Session, brand_id: int, budget_pkr: float, days: int, max_cpa_pkr: float | None = None) -> dict:
+def decide(session: Session, brand_id: int, budget_pkr: float, days: int, max_cpa_pkr: float | None = None,
+           costs: dict | None = None, sale_price: float | None = None) -> dict:
     """max_cpa_pkr: the most the owner will pay in ads for one order (PKR); Meta and the alerts hold to it."""
     from . import brands, catalog, products
     from .meta_client import MetaError
@@ -300,13 +296,21 @@ def decide(session: Session, brand_id: int, budget_pkr: float, days: int, max_cp
                             "Press Read products on the Products page (store keys), or add catalog_management to the token.")
 
     store_price, _ = _price(session, brand_id, items, niche)
-    markets = _country_options(session, brand_id, budget_pkr, days, niche, store_price)
+    costs = {k: float(v or 0) for k, v in (costs or {}).items()}
+    from . import store_score
+    scan_url = next((i["url"] for i in items if i.get("url")), "") or vals.get("store_url", "")
+    store = store_score.scan(scan_url)
+    markets = _country_options(session, brand_id, budget_pkr, days, niche, sale_price or store_price, store)
     facts = _facts(budget_pkr, days, items, sets, markets, niche)
+    if any(costs.values()):
+        facts["owner_costs_per_order_usd"] = {**costs, "sale_price_usd": sale_price or "from the store"}
+    if store["checked"]:
+        facts["store_page_problems"] = store["fixes"]
     if max_cpa_pkr:
         facts["budget"]["owner_max_marketing_cost_per_order_pkr"] = round(max_cpa_pkr)
 
     choice = _manager(facts, sets, items, markets) or _rule(facts, sets, items, markets)
-    extra_info = {"based_on": _based_on(facts), "ideas": choice.get("ideas") or []}
+    extra_info = {"based_on": _based_on(facts), "ideas": choice.get("ideas") or [], "scan_url": scan_url}
     scope, extra = choice["scope"], {}
     if scope == "catalogue":
         st = choice["set"]
@@ -326,13 +330,21 @@ def decide(session: Session, brand_id: int, budget_pkr: float, days: int, max_cp
     price, price_why = store_price, "your average order"
     if scope == "product" and choice["item"].get("price_usd"):
         price, price_why = float(choice["item"]["price_usd"]), "the product's own price"
+    if sale_price:
+        price, price_why = round(float(sale_price), 2), "the sale price you gave"
     why("Price used for the estimate", f"${price:.2f}", price_why)
+    if not any(costs.values()) and scope == "product":  # costs saved on the Products page
+        saved = choice["item"]
+        if saved.get("cost_usd") or saved.get("shipping_usd"):
+            costs = {"unit_cost_usd": saved.get("cost_usd") or 0, "production_cost_usd": 0,
+                     "shipping_usd": saved.get("shipping_usd") or 0}
+            why("Costs", "Saved on the Products page",
+                "You did not type costs here, so this product's saved costs are used.")
 
     country = choice["country"]
     why("Where", country, choice["why_country"])
     if max_cpa_pkr:
-        why("Your cost limit", f"PKR {max_cpa_pkr:,.0f} of ads per order at most",
-            _limit_view(session, brand_id, budget_pkr, days, country, niche, price, max_cpa_pkr))
+        why("Your cost limit", f"PKR {max_cpa_pkr:,.0f} of ads per order at most", "")
         extra_info["max_cpa_pkr"] = round(float(max_cpa_pkr))
     if choice.get("strategy"):
         why("How to run it", "The manager's view", choice["strategy"])
@@ -354,6 +366,6 @@ def decide(session: Session, brand_id: int, budget_pkr: float, days: int, max_cp
 
     inputs = {"budget_pkr": budget_pkr, "country": country, "product": product, "niche": niche,
               "category_note": note if niche == "other" else (note or ""), "price_usd": price,
-              "duration_days": days, "brand_id": brand_id, "landing_url": landing, **brief}
+              "duration_days": days, "brand_id": brand_id, "landing_url": landing, **brief, **costs}
     return {"inputs": inputs, "extra": {**extra, **extra_info, "decisions": decisions}, "scope": scope,
             "notes": [n for n in (cat_info.get("note"),) if n]}

@@ -850,3 +850,14 @@ body.team .owner-only { display: none !important; }
 .why-panel .why-sub { margin: 10px 0 4px; font-weight: 600; color: var(--text); }
 .why-panel ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; }
 .why-panel ul.why .sub { display: block; }
+
+/* Go / No-Go and budgets */
+.auto-costs { margin-top: 10px; }
+.verdict { margin: 0 0 12px; padding: 12px 14px; border-radius: var(--r-ctrl); border: 1px solid var(--line); border-left-width: 5px; }
+.verdict ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-weight: 400; }
+.verdict.green { border-left-color: var(--pos); }
+.verdict.yellow { border-left-color: var(--warn); }
+.verdict.red { border-left-color: var(--neg); background: var(--neg-soft); }
+.tiers { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-ctrl); overflow-x: auto; }
+.tiers table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+.tiers td { padding: 5px 8px 5px 0; vertical-align: top; }

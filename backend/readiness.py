@@ -25,6 +25,12 @@ def check_plan(session: Session, plan: Plan, live: bool = True) -> dict:
     add("approved", plan.status == "approved", "Plan is approved" if plan.status == "approved"
         else f"Plan status is '{plan.status}' (approve it first)" if plan.status != "launched" else "Plan already launched")
 
+    money = (plan.estimate or {}).get("verdict") or {}
+    if money.get("level") in ("green", "yellow", "red"):
+        test_run = bool((plan.estimate or {}).get("test_run"))
+        add("money", money["level"] == "green", ("Small test approved by the owner. " if test_run else "") + money["headline"],
+            hard=money["level"] == "red" and not test_run)
+
     token, account = vals["meta_access_token"], vals["meta_ad_account_id"]
     add("token", bool(token), "Meta access token set" if token else "Meta access token missing (Connections page)")
     add("account", bool(account), "Ad account id set" if account else "Ad account id missing (Connections page)")

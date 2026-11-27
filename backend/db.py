@@ -106,6 +106,11 @@ class AccountStat(Base):
     ctr: Mapped[float] = mapped_column(Float)
     cvr: Mapped[float] = mapped_column(Float)
     confidence: Mapped[str] = mapped_column(String(10))
+    recent_spend_usd: Mapped[float] = mapped_column(Float, default=0)        # last 90 days
+    recent_impressions: Mapped[int] = mapped_column(Integer, default=0)
+    recent_clicks: Mapped[int] = mapped_column(Integer, default=0)
+    recent_purchases: Mapped[int] = mapped_column(Integer, default=0)
+    recent_revenue_usd: Mapped[float] = mapped_column(Float, default=0)
     synced_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -128,6 +133,11 @@ class StoreStat(Base):
     ctr: Mapped[float] = mapped_column(Float)
     cvr: Mapped[float] = mapped_column(Float)
     confidence: Mapped[str] = mapped_column(String(10))
+    recent_spend_usd: Mapped[float] = mapped_column(Float, default=0)        # last 90 days
+    recent_impressions: Mapped[int] = mapped_column(Integer, default=0)
+    recent_clicks: Mapped[int] = mapped_column(Integer, default=0)
+    recent_purchases: Mapped[int] = mapped_column(Integer, default=0)
+    recent_revenue_usd: Mapped[float] = mapped_column(Float, default=0)
     synced_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
@@ -387,7 +397,12 @@ _NEW_COLUMNS = [("users", "token_version", "INTEGER NOT NULL DEFAULT 0"),
                 ("learned_rules", "niche", "VARCHAR(40) NOT NULL DEFAULT ''"),
                 ("plans", "brief", "TEXT NOT NULL DEFAULT '{}'"),
                 ("creatives", "meta_image_account", "VARCHAR(40) NOT NULL DEFAULT ''"),
-                ("learned_rules", "brand_id", "INTEGER")]
+                ("learned_rules", "brand_id", "INTEGER")] + [
+    # the last 90 days, kept beside the two-year figures (they decide which tier an ad account is in)
+    (t, c, d) for t in ("account_stats", "store_stats") for c, d in (
+        ("recent_spend_usd", "FLOAT NOT NULL DEFAULT 0"), ("recent_impressions", "INTEGER NOT NULL DEFAULT 0"),
+        ("recent_clicks", "INTEGER NOT NULL DEFAULT 0"), ("recent_purchases", "INTEGER NOT NULL DEFAULT 0"),
+        ("recent_revenue_usd", "FLOAT NOT NULL DEFAULT 0"))]
 
 
 def _add_missing_columns() -> None:
