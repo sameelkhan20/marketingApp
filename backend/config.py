@@ -9,7 +9,10 @@ load_dotenv(ROOT / ".env")
 DATA_DIR = Path(os.getenv("APP_DATA_DIR", ROOT / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-DB_URL = f"sqlite:///{DATA_DIR / 'app.db'}"
+# PostgreSQL when DATABASE_URL is set (production); else a SQLite file in the data folder (a developer's PC, tests).
+_DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+DB_URL = _DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1) if _DATABASE_URL \
+    else f"sqlite:///{DATA_DIR / 'app.db'}"
 FRONTEND_DIR = ROOT / "frontend"
 
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")

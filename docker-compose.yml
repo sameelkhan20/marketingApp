@@ -6,9 +6,30 @@ services:
     env_file: .env
     environment:
       APP_DATA_DIR: /data
+      DATABASE_URL: postgresql://planner:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/planner
     volumes:
       - planner-data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: planner
+      POSTGRES_DB: planner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - planner-pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U planner -d planner"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    mem_limit: 384m            # no published port: only this app reaches it
     restart: unless-stopped
 
 volumes:
   planner-data:
+  planner-pg:

@@ -1,23 +1,37 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text,
+                        create_engine, event, inspect)
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from .config import DB_URL
 
-from sqlalchemy import event
+# The monitor thread and requests share the database: wait for locks instead of failing fast.
+if DB_URL.startswith("sqlite"):
+    engine = create_engine(DB_URL, connect_args={"check_same_thread": False, "timeout": 30})
 
-# The monitor thread and requests share this DB: wait for locks instead of failing fast,
-# and use WAL so readers never block on a writer.
-engine = create_engine(DB_URL, connect_args={"check_same_thread": False, "timeout": 30})
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _record):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")  # readers never block on a writer
+        cur.execute("PRAGMA busy_timeout=30000")
+        cur.close()
+else:
+    engine = create_engine(DB_URL, pool_pre_ping=True, pool_size=10, max_overflow=20,
+                           connect_args={"options": "-c lock_timeout=30000 -c timezone=UTC"})
 
 
-@event.listens_for(engine, "connect")
-def _sqlite_pragmas(dbapi_conn, _record):
-    cur = dbapi_conn.cursor()
-    cur.execute("PRAGMA journal_mode=WAL")
-    cur.execute("PRAGMA busy_timeout=30000")
-    cur.close()
+# The app grew on SQLite, which enforces neither text lengths nor foreign keys, and its data and code rely on
+# that. PostgreSQL gets the same rules, so nothing that worked before starts failing.
+@compiles(String, "postgresql")
+def _pg_text_has_no_limit(type_, compiler, **kw):
+    return "TEXT"
+
+
+@compiles(ForeignKeyConstraint, "postgresql")
+def _pg_no_foreign_keys(constraint, compiler, **kw):
+    return None
 
 
 class Base(DeclarativeBase):
@@ -362,15 +376,15 @@ class ApiUsage(Base):
 
 
 class User(Base):
-    """Ported from core_auth_fixed (users table), SQLite instead of PostgreSQL."""
+    """Ported from core_auth_fixed (users table)."""
 
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     hashed_password: Mapped[str] = mapped_column(String(255))
-    is_active: Mapped[bool] = mapped_column(Integer, default=True)
-    is_superuser: Mapped[bool] = mapped_column(Integer, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     # bumped on password change: every token issued before it stops working
     token_version: Mapped[int] = mapped_column(Integer, default=0)
@@ -411,7 +425,7 @@ def _add_missing_columns() -> None:
     from sqlalchemy import text
     with engine.begin() as conn:
         for table, column, ddl in _NEW_COLUMNS:
-            have = {r[1] for r in conn.execute(text(f"PRAGMA table_info({table})"))}
+            have = {c["name"] for c in inspect(conn).get_columns(table)}
             if column not in have:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
                 if (table, column) == ("learned_rules", "brand_id"):

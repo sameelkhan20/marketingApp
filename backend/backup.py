@@ -1,6 +1,7 @@
 """Daily copies of the database, kept in the data volume (so they survive rebuilds), the last 14 kept.
 
-SQLite's online backup API makes a consistent copy while the app keeps writing. The owner can also
+Each copy is one SQLite file, whatever the app runs on: with PostgreSQL every table is read in one consistent
+transaction and written into it (scripts/migrate_to_postgres.py loads such a file back). The owner can also
 download any copy from the Payments page to keep one off the server. Secrets inside are encrypted
 with a key that is not in the database, so a copy alone does not expose the Meta or Google tokens.
 """
@@ -12,7 +13,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import DATA_DIR
+from .config import DATA_DIR, DB_URL
 
 log = logging.getLogger("backup")
 DIR = DATA_DIR / "backups"
@@ -26,19 +27,37 @@ def run() -> dict:
         DIR.mkdir(parents=True, exist_ok=True)
         name = f"app-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}.db"
         dest = DIR / name
-        src = sqlite3.connect(DATA_DIR / "app.db", timeout=30)
-        try:
-            out = sqlite3.connect(dest)
+        if DB_URL.startswith("sqlite"):
+            src = sqlite3.connect(DATA_DIR / "app.db", timeout=30)
             try:
-                src.backup(out)
+                out = sqlite3.connect(dest)
+                try:
+                    src.backup(out)
+                finally:
+                    out.close()
             finally:
-                out.close()
-        finally:
-            src.close()
+                src.close()
+        else:
+            _export(dest)
         for old in list_all()[KEEP:]:
             (DIR / old["name"]).unlink(missing_ok=True)
         log.info("backup written: %s", name)
         return {"name": name, "bytes": dest.stat().st_size}
+
+
+def _export(dest: Path) -> None:
+    from sqlalchemy import create_engine
+
+    from .db import engine
+    from .dbcopy import copy_database
+    part = dest.with_suffix(".part")  # a half-written file must never look like a backup
+    part.unlink(missing_ok=True)
+    target = create_engine(f"sqlite:///{part}")
+    try:
+        copy_database(engine, target)
+    finally:
+        target.dispose()
+    part.replace(dest)
 
 
 def list_all() -> list[dict]:

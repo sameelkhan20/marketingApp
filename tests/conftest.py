@@ -10,6 +10,11 @@ from pathlib import Path
 
 _tmp = tempfile.mkdtemp(prefix="planner-test-")
 os.environ["APP_DATA_DIR"] = _tmp
+# SQLite by default. TEST_DATABASE_URL runs the same tests on PostgreSQL; it is wiped, so it must be a test one.
+_pg = os.environ.get("TEST_DATABASE_URL", "")
+if _pg and "test" not in _pg.rsplit("/", 1)[-1]:
+    raise SystemExit("TEST_DATABASE_URL must name a database containing 'test': the tests erase it")
+os.environ["DATABASE_URL"] = _pg  # never the developer's or the server's real database
 os.environ["ANTHROPIC_API_KEY"] = ""      # template plans, no Claude calls
 os.environ["IMAGE_API_KEY"] = ""
 os.environ["IMAGE_PROVIDER"] = "higgsfield"
@@ -39,6 +44,9 @@ PNG_1x1 = bytes.fromhex(
 
 @pytest.fixture(scope="session", autouse=True)
 def _db():
+    if _pg:
+        from backend.db import Base, engine
+        Base.metadata.drop_all(engine)
     init_db()
     monitor.start_scheduler = lambda: None  # never start the timer in tests
     yield

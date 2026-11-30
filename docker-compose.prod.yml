@@ -5,6 +5,7 @@ services:
     ports: !reset []           # no host port: only Traefik reaches it
     networks:
       - web
+      - default                # to reach the database
     mem_limit: 768m
     labels:
       traefik.enable: "true"
