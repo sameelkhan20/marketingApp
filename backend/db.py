@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import (JSON, Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text,
+from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, ForeignKeyConstraint, Integer, String, Text,
                         create_engine, event, inspect)
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
@@ -396,7 +396,7 @@ class TokenBlacklist(Base):
     __tablename__ = "token_blacklist"
 
     token: Mapped[str] = mapped_column(String(600), primary_key=True)
-    expires_at: Mapped[int] = mapped_column(Integer, index=True)  # unix seconds
+    expires_at: Mapped[int] = mapped_column(BigInteger, index=True)  # unix seconds (past 2038 too)
 
 
 def init_db() -> None:

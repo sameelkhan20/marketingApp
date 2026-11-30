@@ -22,10 +22,18 @@ copy .env.example .env   # add ANTHROPIC_API_KEY
 python -m uvicorn backend.main:app --reload --port 8000
 ```
 
-Docker (data, media and JWT secrets persist in the `planner-data` volume):
+Docker (the app plus PostgreSQL; set `POSTGRES_PASSWORD` in `.env` first, letters and digits only; the
+database persists in the `planner-pg` volume, media and JWT secrets in `planner-data`):
 
 ```powershell
 docker compose up -d --build
+```
+
+Without Docker the app uses a SQLite file (`data/app.db`); set `DATABASE_URL` to use PostgreSQL instead.
+To move an existing SQLite database into PostgreSQL (once, into an empty database):
+
+```powershell
+docker compose run --rm planner python -m scripts.migrate_to_postgres
 ```
 
 Open http://localhost:8000. Tests (no network, temp database):
@@ -34,7 +42,9 @@ Open http://localhost:8000. Tests (no network, temp database):
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Backup = copy the `data/` folder (SQLite DB, media, `jwt_secrets.json`).
+Backups: the app writes a daily copy of the database to `backups/` in the data folder (last 14 kept), as a
+SQLite file on both databases; load one into an empty PostgreSQL with the command above plus its path. Also
+keep `media/` and `jwt_secrets.json`: saved tokens and store keys can't be read without that secret.
 
 Without `ANTHROPIC_API_KEY` the app still works but returns a template plan
 (marked `[TEMPLATE]`) instead of an AI-generated one.
@@ -45,7 +55,7 @@ The app is protected by the auth system ported from
 [core_auth_fixed](https://github.com/sameelkhan20/core_auth_fixed): JWT access +
 refresh tokens signed with separate secrets, bcrypt password hashing, logout
 blacklist, token rotation. Adapted to this app: users and the blacklist live in the
-same SQLite database (no PostgreSQL/Redis), and endpoints sit under `/api`:
+app's own database (no Redis), and endpoints sit under `/api`:
 
 | Endpoint | Purpose |
 |---|---|
@@ -71,7 +81,8 @@ Locally: `.\.venv\Scripts\python.exe -m scripts.create_owner`. JWT secrets come 
 ```
 backend/
   main.py        FastAPI routes + serves frontend
-  db.py          SQLite models: plans, plan_versions, learned_rules
+  db.py          database models (PostgreSQL, or SQLite without DATABASE_URL)
+  dbcopy.py      copies one database into another (migration and backups)
   benchmarks.py  country/niche CPM, CTR, CVR fallbacks
   estimator.py   budget -> order range with assumptions + warnings
   history.py     account Insights override for the estimator (after a sync)
