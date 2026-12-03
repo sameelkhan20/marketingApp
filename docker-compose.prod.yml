@@ -13,6 +13,7 @@ services:
       traefik.http.routers.ads-planner-main.rule: Host(`${APP_HOST:?set APP_HOST in .env}`)
       traefik.http.routers.ads-planner-main.entrypoints: websecure
       traefik.http.routers.ads-planner-main.tls.certresolver: le
+      traefik.http.routers.ads-planner-main.middlewares: portal-auth@docker  # login via apps.facon.publicvm.com
       traefik.http.routers.ads-planner-main.service: ads-planner
       traefik.http.services.ads-planner.loadbalancer.server.port: "8000"
 

@@ -211,6 +211,7 @@ function fillForm(inputs) {
 const PAGES = {
   today: ["Today", "What needs your attention now, ranked"],
   products: ["Products", "Your store's products, ranked by what sells in your ads and what you keep per order"],
+  competitors: ["Competitors", "Your competitors' prices and offers, read from their websites; every plan compares itself with them"],
   plan: ["New plan", "Tell the app what you sell and where; it shows the orders to expect and writes the full plan"],
   history: ["My plans", "Every plan with its estimate and, once launched, the real result. Click one to open it"],
   rules: ["Learning", "How estimates compare with results, and the rules the planner now follows"],
@@ -289,13 +290,14 @@ function showView(name) {
   $("#btn-new-plan").hidden = !(name === "plan" && currentPlan);
   $("#sidebar").classList.remove("open");
   const loaders = { history: loadHistory, rules: loadRules, meta: loadMeta, monitor: loadMonitor, activity: loadActivity,
-                    today: loadToday, billing: loadBilling, account: loadAccount, products: loadProducts };
+                    today: loadToday, billing: loadBilling, account: loadAccount, products: loadProducts,
+                    competitors: loadCompetitors };
   if (loaders[name] && tokens.access) Promise.resolve().then(() => loaders[name]()).catch((e) => toast(e.message, true));
 }
 
 // ---------- init ----------
 
-const VIEWS = ["today", "products", "plan", "history", "rules", "monitor", "meta", "activity", "billing", "account"];
+const VIEWS = ["today", "products", "competitors", "plan", "history", "rules", "monitor", "meta", "activity", "billing", "account"];
 function viewFromHash() {
   const v = location.hash.slice(1);
   showView(VIEWS.includes(v) ? v : "today");
@@ -633,9 +635,10 @@ function renderPlan(plan) {
       <div class="rules-cols">
         <div><h4>Stop when</h4>${li(c.kill_rules)}</div>
         <div><h4>Scale when</h4>${li(c.scale_rules)}</div>
-        <div><h4>Risks</h4>${li(c.risks)}</div>
+        <div><h4>Risks</h4>${li(c.risks.filter((r) => !/^Competitors:/i.test(r)))}</div>
       </div>
     </div>
+    ${competitorSection(c)}
     </div>`;
 
   if (plan.auto && plan.auto.scope === "catalogue") $("#creatives-panel").hidden = true;  // pictures come from the catalogue
@@ -1674,6 +1677,10 @@ async function loadBrandOptions() {
   ps.innerHTML = BRANDS.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("");
   ps.value = BRANDS.some((b) => String(b.id) === keepProd) ? keepProd : "0";
   ps.hidden = BRANDS.length < 2;
+  const cs = $("#comp-store"), keepComp = cs.value;
+  cs.innerHTML = BRANDS.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("");
+  cs.value = BRANDS.some((b) => String(b.id) === keepComp) ? keepComp : "0";
+  cs.hidden = BRANDS.length < 2;
 }
 $("#stats-store").addEventListener("change", () => loadStats().catch((e) => toast(e.message, true)));
 
@@ -2090,3 +2097,103 @@ $("#plan-view").addEventListener("click", (ev) => {
   ev.target.textContent = DETAILS ? "Hide the full plan" : "Show the full plan";
   showPlanTop();
 });
+
+
+// ---------- competitors (their websites) ----------
+
+const compBrand = () => $("#comp-store").value || "0";
+
+async function loadCompetitors() {
+  if (!BRANDS.length) await loadBrandOptions().catch(() => {});
+  const bid = compBrand();
+  const data = await api(`/api/competitors?brand_id=${bid}`);
+  if (bid !== compBrand()) return;
+  $("#comp-sites").value = data.sites.map((u) => u.replace(/^https:\/\//, "")).join("\n");
+  renderCompetitorSites(data.read);
+}
+
+function compPrice(r) {
+  const p = r.prices || {};
+  if (!p.median) return "";
+  const cur = r.currency ? `${esc(r.currency)} ` : "";
+  return `${cur}${p.min}–${p.max} (typical ${cur}${p.median})${p.on_sale_pct ? ` · ${p.on_sale_pct}% on sale, avg ${p.avg_discount_pct}% off` : ""}${p.from_page ? " · prices on their home page" : p.like_ours ? "" : " · whole shop"}`;
+}
+
+function renderCompetitorSites(rows) {
+  $("#comp-list").innerHTML = rows.length ? rows.map((r) => `
+    <div class="comp-row">
+      <div class="comp-main">
+        <div><b>${esc(r.name || r.url)}</b> <a class="sub" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url.replace(/^https:\/\//, ""))}</a>
+          ${r.read_at ? `<span class="sub">· read ${new Date(r.read_at * 1000).toLocaleString()}</span>` : ""}</div>
+        ${r.error ? `<div class="comp-err">${icon("alert")}<span>${esc(r.error)}</span></div>` : ""}
+        ${r.sells ? `<div class="sub">${esc(r.sells)}</div>` : ""}
+        ${compPrice(r) ? `<div><span class="sub">Prices</span> ${compPrice(r)}</div>` : ""}
+        <div><span class="sub">Offers</span> ${r.offers && r.offers.length ? esc(r.offers.join(" · ")) : "none shown"}</div>
+        ${r.free_shipping ? `<div><span class="sub">Free shipping</span> ${esc(r.free_shipping)}</div>` : ""}
+        ${r.festival_sale ? `<div><span class="sub">Festival sale</span> ${esc(r.festival_sale)}</div>` : ""}
+        ${r.bundles ? `<div><span class="sub">Bundles</span> ${esc(r.bundles)}</div>` : ""}
+        ${r.delivery_returns ? `<div><span class="sub">Delivery, returns</span> ${esc(r.delivery_returns)}</div>` : ""}
+        ${r.selling_points && r.selling_points.length ? `<div><span class="sub">Why buy</span> ${esc(r.selling_points.join(" · "))}</div>` : ""}
+      </div>
+    </div>`).join("") : `<p class="muted">No competitor sites read yet. Add sites above and press Read now</p>`;
+}
+
+function siteList() {
+  return $("#comp-sites").value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+$("#btn-comp-save").addEventListener("click", async () => {
+  try {
+    const out = await api(`/api/competitors/sites?brand_id=${compBrand()}`, { method: "POST", body: { sites: siteList() } });
+    $("#comp-sites").value = out.sites.map((u) => u.replace(/^https:\/\//, "")).join("\n");
+    toast(`${out.sites.length} site${out.sites.length === 1 ? "" : "s"} saved.`);
+  } catch (e) { toast(e.message, true); }
+});
+
+$("#btn-comp-read").addEventListener("click", async () => {
+  const btn = $("#btn-comp-read");
+  btn.disabled = true;
+  $("#comp-list").innerHTML = `<p class="muted">Reading their websites, this takes up to a minute...</p>`;
+  try {
+    if (ME?.is_superuser) await api(`/api/competitors/sites?brand_id=${compBrand()}`, { method: "POST", body: { sites: siteList() } });
+    renderCompetitorSites((await api(`/api/competitors/read?brand_id=${compBrand()}&q=${encodeURIComponent($("#comp-q").value)}`, { method: "POST" })).read);
+  } catch (e) { toast(e.message, true); loadCompetitors().catch(() => {}); }
+  finally { btn.disabled = false; }
+});
+
+$("#btn-comp-suggest").addEventListener("click", async () => {
+  const btn = $("#btn-comp-suggest"), box = $("#comp-suggest");
+  btn.disabled = true;
+  try {
+    const { stores } = await api(`/api/competitors/suggest?brand_id=${compBrand()}`, { method: "POST", body: { q: $("#comp-q").value.trim() } });
+    box.hidden = false;
+    box.innerHTML = stores.length ? `<p class="hint">Suggested by the AI from what it knows, and the site answers. Check each one is really a competitor, then add it</p>` +
+      stores.map((s) => `<button class="btn small" type="button" data-add-site="${esc(s.url)}">${icon("plus")}${esc(s.name)} · ${esc(s.url.replace(/^https:\/\//, ""))}</button>`).join("")
+      : `<p class="muted">No suggestions. Type what you sell more exactly</p>`;
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; }
+});
+
+$("#comp-suggest").addEventListener("click", (ev) => {
+  const b = ev.target.closest("[data-add-site]");
+  if (!b) return;
+  const list = siteList(), site = b.dataset.addSite.replace(/^https:\/\//, "");
+  if (!list.includes(site)) $("#comp-sites").value = [...list, site].join("\n");
+  b.remove();
+});
+$("#comp-store").addEventListener("change", () => loadCompetitors().catch((e) => toast(e.message, true)));
+
+function competitorSection(c) {
+  const k = c.competitors, lines = (c.risks || []).filter((r) => /^Competitors:/i.test(r));
+  if (!k && !lines.length) return "";
+  const stores = (k && k.stores) || [];
+  return `<div class="plan-section">
+      <div class="section-head"><h3>Competitors</h3><span class="muted small">their websites, read when the plan was made</span></div>
+      ${k && k.price_position ? `<p>Our price $${esc(k.our_price)} is <b>${esc(k.price_position)}</b> ($${esc(k.price_median)}).</p>` : ""}
+      ${lines.length ? `<ul class="comp-lines">${lines.map((l) => `<li>${esc(l.replace(/^Competitors:\s*/i, ""))}</li>`).join("")}</ul>` : ""}
+      ${stores.length ? `<table class="adsets"><tbody>${stores.map((s) => `
+        <tr><td><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a></td>
+        <td>${s.error && !s.offers.length ? `<span class="sub">${esc(s.error)}</span>` : esc(s.offers.join(" · ") || "no offer shown")}${s.free_shipping ? `<div class="sub">${esc(s.free_shipping)}</div>` : ""}${s.festival_sale ? `<div class="sub">${esc(s.festival_sale)}</div>` : ""}</td>
+        <td class="num">${s.median ? `${esc(s.currency || "")} ${esc(s.median)}` : ""}</td></tr>`).join("")}</tbody></table>` : ""}
+    </div>`;
+}

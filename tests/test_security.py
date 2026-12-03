@@ -134,3 +134,53 @@ def test_create_owner_command(monkeypatch):
     create_owner.main()
     with get_session() as s:
         assert verify_password("NewPass12345", s.query(User).filter(User.email == "boss@example.com").one().hashed_password)
+
+
+def test_odd_passwords_are_refused_not_server_errors(client, auth):
+    for pw in ("a" * 5000, "ab\u0000cdefgh"):
+        assert client.post("/api/auth/login", json={**OWNER, "password": pw}).status_code == 401
+
+
+def test_a_password_is_never_cut_at_72_bytes(client, auth):
+    long = "L" * 72
+    r = client.post("/api/users/register", json={"email": "long@example.com", "password": long + "x"}, headers=auth)
+    assert r.status_code == 400 and "72" in r.json()["detail"]
+    r = client.post("/api/users/register", json={"email": "exact@example.com", "password": long}, headers=auth)
+    assert r.status_code in (201, 400)
+    assert client.post("/api/auth/login", json={"email": "exact@example.com", "password": long}).status_code == 200
+    r = client.post("/api/auth/login", json={"email": "exact@example.com", "password": long + "WRONG"})
+    assert r.status_code == 401
+
+
+def test_a_body_without_a_size_is_refused(client):
+    def chunks():
+        yield b'{"email":"x@example.com","password":"y"}'
+    r = client.post("/api/auth/login", content=chunks(), headers={"content-type": "application/json"})
+    assert r.status_code == 411
+
+
+def test_current_password_cannot_be_guessed_without_limit(client, auth):
+    client.post("/api/users/register", json={"email": "guess@example.com", "password": "GuessPass123"}, headers=auth)
+    t = client.post("/api/auth/login", json={"email": "guess@example.com", "password": "GuessPass123"}).json()
+    h = {"Authorization": f"Bearer {t['access_token']}"}
+    codes = [client.post("/api/users/me/password", headers=h,
+                         json={"current_password": f"wrong{i}", "new_password": "Another1234"}).status_code
+             for i in range(7)]
+    assert codes == [400] * 5 + [429] * 2
+
+
+def test_strangers_cannot_lock_the_owner_out_of_their_own_place(client, auth):
+    import backend.auth.routes as R
+    assert client.post("/api/auth/login", json=OWNER).status_code == 200  # this place is now known
+    R._fails[f"e:{OWNER['email']}"] = [time.time()] * R.MAX_PER_EMAIL     # others fill the per-email limit
+    assert client.post("/api/auth/login", json=OWNER).status_code == 200
+    R._known.clear()                                                      # a place never seen stays limited
+    assert client.post("/api/auth/login", json=OWNER).status_code == 429
+
+
+def test_an_account_that_could_not_sign_in_is_not_created():
+    import pytest
+
+    from backend.auth.routes import create_user
+    with pytest.raises(ValueError, match="not an email"):
+        create_user("boss@localhost", "Password123", superuser=False)

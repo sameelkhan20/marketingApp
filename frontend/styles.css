@@ -861,3 +861,17 @@ body.team .owner-only { display: none !important; }
 .tiers { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-ctrl); overflow-x: auto; }
 .tiers table { width: 100%; border-collapse: collapse; margin-top: 6px; }
 .tiers td { padding: 5px 8px 5px 0; vertical-align: top; }
+
+/* competitors */
+#comp-sites { width: 100%; margin-top: 12px; font-family: var(--mono, monospace); }
+.comp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+.comp-actions input { flex: 1 1 220px; min-width: 0; }
+.comp-suggest { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.comp-suggest .hint { flex-basis: 100%; margin: 0; }
+.comp-list { display: grid; gap: 10px; margin-top: 12px; }
+.comp-row { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+.comp-main { display: grid; gap: 4px; font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+.comp-main .sub { margin-right: 4px; }
+.comp-err { display: flex; gap: 6px; align-items: center; color: var(--warn); }
+.comp-err .icon { width: 14px; height: 14px; flex: none; }
+.comp-lines { margin: 6px 0 10px; padding-left: 18px; }

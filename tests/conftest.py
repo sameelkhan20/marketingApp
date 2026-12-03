@@ -96,6 +96,7 @@ def _fresh_login_throttle():
     """Failed sign-ins from earlier tests must not lock later ones out (all come from one test IP)."""
     from backend.auth import routes
     routes._fails.clear()
+    routes._known.clear()
     yield
 
 
@@ -119,3 +120,4 @@ class _ActiveAccount:
 def active_meta(monkeypatch):
     from backend import main
     monkeypatch.setattr(main, "MetaClient", _ActiveAccount)
+

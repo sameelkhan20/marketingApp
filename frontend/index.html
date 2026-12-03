@@ -8,7 +8,7 @@
   <link rel="apple-touch-icon" href="/static/icon.svg?v=1" />
   <meta name="theme-color" content="#f0f2f5" />
   <script src="/static/theme.js?v=1"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=26" />
+  <link rel="stylesheet" href="/static/styles.css?v=29" />
 </head>
 <body>
   <!-- Icon sprite (lucide, 1.5 stroke) -->
@@ -39,6 +39,7 @@
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
       <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
       <symbol id="i-undo" viewBox="0 0 24 24"><path d="M3 7v6h6M21 17a9 9 0 0 0-15-6.7L3 13"/></symbol>
     </defs>
@@ -76,6 +77,7 @@
         <button data-view="today" class="nav-item active"><svg class="icon"><use href="#i-sun"/></svg>Today</button>
         <div class="nav-label">Plan</div>
         <button data-view="products" class="nav-item"><svg class="icon"><use href="#i-search"/></svg>Products</button>
+        <button data-view="competitors" class="nav-item"><svg class="icon"><use href="#i-eye"/></svg>Competitors</button>
         <button data-view="plan" class="nav-item"><svg class="icon"><use href="#i-plus"/></svg>New plan</button>
         <button data-view="history" class="nav-item"><svg class="icon"><use href="#i-list"/></svg>My plans</button>
         <div class="nav-label">Run</div>
@@ -316,6 +318,31 @@
               </div>
             </div>
             <div id="prod-list" class="prod-list"><p class="muted">No products yet. Press Read products</p></div>
+          </div>
+        </section>
+
+        <section id="view-competitors" class="view" hidden>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <div class="card-title">Your competitors' websites</div>
+                <p class="hint">Every new plan reads these sites (prices, discounts, free shipping, festival sales) and compares itself with them. One site per line, up to 8</p>
+              </div>
+              <select id="comp-store" aria-label="Store" hidden></select>
+            </div>
+            <textarea id="comp-sites" rows="5" placeholder="hardmill.com&#10;leatherapronshop.com"></textarea>
+            <div class="comp-actions">
+              <input id="comp-q" type="text" maxlength="200" placeholder="What you sell, e.g. leather aprons (for suggestions)" />
+              <button id="btn-comp-suggest" class="btn" type="button"><svg class="icon"><use href="#i-search"/></svg>Suggest sites</button>
+              <button id="btn-comp-save" class="btn owner-only" type="button">Save list</button>
+              <button id="btn-comp-read" class="btn primary" type="button"><svg class="icon"><use href="#i-refresh"/></svg>Read now</button>
+            </div>
+            <div id="comp-suggest" class="comp-suggest" hidden></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div><div class="card-title">What they show today</div>
+              <p class="hint">Read at most once a day; plans use the latest reading</p></div></div>
+            <div id="comp-list" class="comp-list"><p class="muted">No competitor sites yet</p></div>
           </div>
         </section>
 
@@ -683,6 +710,6 @@
   </dialog>
 
   <div id="toast" role="status" hidden></div>
-  <script src="/static/app.js?v=45"></script>
+  <script src="/static/app.js?v=49"></script>
 </body>
 </html>

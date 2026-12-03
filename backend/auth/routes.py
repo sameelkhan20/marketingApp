@@ -11,7 +11,7 @@ import time
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 
 from ..db import User, get_session
@@ -19,7 +19,7 @@ from .dependencies import blacklist_token, get_current_superuser, get_current_us
 from .schemas import (LogoutRequest, StandardActionResponse, TokenExchangeResponse, TokenRefreshRequest,
                       UserCreate, UserLogin, UserRegistrationResponse)
 from .security import (ACCESS_TOKEN_SECRET, ALGORITHM, REFRESH_TOKEN_SECRET, create_access_token, create_refresh_token,
-                       get_password_hash, verify_password)
+                       get_password_hash, password_problem, verify_password)
 
 _DUMMY_HASH = get_password_hash("timing-equaliser-not-a-real-password")
 _register_lock = __import__("threading").Lock()
@@ -43,6 +43,9 @@ def setup_status():
 WINDOW, MAX_PER_PAIR, MAX_PER_IP, MAX_PER_EMAIL = 15 * 60, 5, 20, 100
 _fails: dict[str, list[float]] = {}
 _fail_lock = __import__("threading").Lock()
+# (email, IP) pairs that have signed in since the app started: strangers filling up the per-email limit
+# must not lock the real person out of the place they use.
+_known: set[tuple[str, str]] = set()
 
 
 def _recent(key: str, now: float) -> list[float]:
@@ -71,7 +74,7 @@ def login(user_data: UserLogin, request: Request):
     pair_key, email_key, ip_key = f"p:{email}|{ip}", f"e:{email}", f"i:{ip}"
     with _fail_lock:
         blocked = (len(_recent(pair_key, now)) >= MAX_PER_PAIR or len(_recent(ip_key, now)) >= MAX_PER_IP
-                   or len(_recent(email_key, now)) >= MAX_PER_EMAIL)
+                   or (len(_recent(email_key, now)) >= MAX_PER_EMAIL and (email, ip) not in _known))
         if not blocked:  # count the attempt before the slow password check, so a burst cannot slip through
             for k in (pair_key, email_key, ip_key):
                 _fails.setdefault(k, []).append(now)
@@ -95,6 +98,7 @@ def login(user_data: UserLogin, request: Request):
         email, version = user.email, int(user.token_version or 0)
     with _fail_lock:  # a correct password clears this person's count (not other IPs' attempts)
         _fails.pop(pair_key, None)
+        _known.add((user_data.email.lower(), ip))
         for k in (email_key, ip_key):
             if _fails.get(k):
                 _fails[k].pop()
@@ -168,9 +172,21 @@ def register_user(user: UserCreate, creds: HTTPAuthorizationCredentials | None =
     return UserRegistrationResponse(**row)
 
 
+def email_problem(email: str) -> str:
+    """An address the sign-in form would refuse must not become an account."""
+    try:
+        TypeAdapter(EmailStr).validate_python(email)
+    except ValidationError:
+        return "That is not an email address"
+    return ""
+
+
 def create_user(email: str, password: str, superuser: bool) -> dict:
     """Used by the owner's API call and by the server command that creates the first owner."""
     email = email.strip().lower()
+    problem = email_problem(email) or password_problem(password)
+    if problem:
+        raise ValueError(problem)
     hashed = get_password_hash(password)
     with _register_lock, get_session() as s:
         if s.scalar(select(User).where(func.lower(User.email) == email)):
@@ -197,10 +213,22 @@ class PasswordChange(BaseModel):
 
 @users_router.post("/me/password", response_model=TokenExchangeResponse)
 def change_password(body: PasswordChange, current_user: dict = Depends(get_current_user)):
+    # A stolen session must not be able to guess the password here without limit.
+    now, key = time.time(), f"c:{current_user['id']}"
+    with _fail_lock:
+        if len(_recent(key, now)) >= MAX_PER_PAIR:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                                detail="Too many wrong passwords. Wait 15 minutes and try again.")
+        _fails.setdefault(key, []).append(now)
     with get_session() as s:
         user = s.get(User, current_user["id"])
         if not verify_password(body.current_password, user.hashed_password):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The current password is wrong")
+        with _fail_lock:
+            _fails.pop(key, None)
+        problem = password_problem(body.new_password)
+        if problem:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
         if body.current_password == body.new_password:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The new password is the same as the old one")
         user.hashed_password = get_password_hash(body.new_password)

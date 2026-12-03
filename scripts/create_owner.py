@@ -14,19 +14,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import select  # noqa: E402
 
-from backend.auth.routes import create_user  # noqa: E402
-from backend.auth.security import get_password_hash  # noqa: E402
+from backend.auth.routes import create_user, email_problem  # noqa: E402
+from backend.auth.security import get_password_hash, password_problem  # noqa: E402
 from backend.db import User, get_session, init_db  # noqa: E402
 
 
 def main() -> None:
     init_db()
     email = input("Email: ").strip().lower()
-    if "@" not in email:
+    with get_session() as s:  # an existing account can always have its password reset
+        known = s.scalar(select(User).where(User.email == email)) is not None
+    if not known and email_problem(email):
         sys.exit("That is not an email address.")
     password = getpass.getpass("Password (min 8 characters, not shown): ")
-    if len(password) < 8 or password != getpass.getpass("Repeat password: "):
-        sys.exit("Passwords too short or do not match. Nothing changed.")
+    if password_problem(password):
+        sys.exit(password_problem(password) + ". Nothing changed.")
+    if password != getpass.getpass("Repeat password: "):
+        sys.exit("The passwords do not match. Nothing changed.")
     with get_session() as s:
         existing = s.scalar(select(User).where(User.email == email))
         if existing:

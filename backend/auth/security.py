@@ -42,8 +42,31 @@ ACCESS_TOKEN_SECRET, REFRESH_TOKEN_SECRET = _load_secrets()
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+# bcrypt reads only the first 72 bytes and cannot take a NUL byte.
+MAX_PASSWORD_BYTES = 72
+
+
+def _unreadable(password: str) -> bool:
+    return len(password.encode("utf-8", "replace")) > MAX_PASSWORD_BYTES or "\x00" in password
+
+
+def password_problem(password: str) -> str:
+    """Why this cannot be a new password ("" when it can)."""
+    if len(password) < 8:
+        return "The password needs at least 8 characters"
+    if _unreadable(password):
+        return "That password cannot be used: keep it under 72 characters (fewer with non-English letters)"
+    return ""
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    # A longer password would be cut at 72 bytes, so any ending would be accepted: refuse it instead.
+    if _unreadable(plain_password):
+        return False
+    try:
+        return pwd_context.verify(plain_password, hashed_password)
+    except ValueError:  # text bcrypt cannot read: simply a wrong password, never a server error
+        return False
 
 
 def get_password_hash(password: str) -> str:

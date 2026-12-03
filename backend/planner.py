@@ -217,7 +217,7 @@ def _user_prompt(inputs: dict, estimate: dict, rules: list[str], winners: list[d
     rules_text = "\n".join(f"- {r}" for r in rules) if rules else "- (none yet)"
     niche = get_niche(inputs["niche"])
     return f"""INPUTS
-{json.dumps({k: v for k, v in inputs.items() if k not in BRIEF_FIELDS}, indent=2)}
+{json.dumps({k: v for k, v in inputs.items() if k not in BRIEF_FIELDS and not k.startswith("_")}, indent=2)}
 
 SALES BRIEF
 {_brief_text(inputs)}
@@ -225,6 +225,12 @@ SALES BRIEF
 YOUR WINNERS (this store's best past ads by purchases; reuse only those that sold the same kind of
 product as this plan, judging by their names and text, and ignore the rest)
 {_winners_text(winners)}
+
+COMPETITORS (their own websites, read today: prices, discounts, free shipping, festival sales, selling
+points. Use them to position this plan: lead with what we do better, answer their offers where the SALES
+BRIEF allows, time festival pushes like the market. Never copy their wording, never name them in ads, never
+promise an offer, price or delivery the SALES BRIEF does not state)
+{inputs.get("_competitors") or "- (none)"}
 
 FACTS (do not create ad sets below the minimum: fewer ad sets is better than ad sets Meta cannot run)
 {json.dumps(_facts(inputs, estimate), indent=2)}
@@ -256,6 +262,12 @@ PLAN below for this store. Return the corrected, complete plan in the same JSON 
 6. Category policy risks are in `risks`.
 8. Meta Advertising Standards (in the planner's instructions): remove any brand name, counterfeit word,
    personal-attribute question, health/income claim or unproven absolute claim.
+9. COMPETITORS: compare the plan with the competitors' prices, offers, free shipping and festival sales.
+   Where the plan is weaker, improve it within the brief's truth (e.g. lead with a strength they lack, move a
+   festival push, make the brief's offer prominent); if our price is far above theirs, the creatives must
+   justify it. Add 1-3 lines to `risks` that start with "Competitors:" saying how this plan compares and what
+   you changed, or what the owner could change (an offer, free shipping) that only they can decide. Skip these
+   lines when there are no competitors.
 7. PLAYBOOK: creatives cover cold, warm and hot buyers; the retargeting creative leads with offer and
    proof; copy uses specific facts; nothing fake (no invented scarcity, reviews or authority).
 USER RULES were learned from this user's own edits and results: keep the plan consistent with them,
@@ -332,6 +344,7 @@ def _generate_plan(inputs: dict, estimate: dict, rules: list[str], winners: list
             review_prompt = (f"PLAN\n{json.dumps(draft, indent=1)}\n\nFACTS\n{json.dumps(_facts(inputs, estimate), indent=1)}\n\n"
                              f"INPUTS.has_pixel: {bool(inputs.get('has_pixel'))}\n\nUSER RULES\n{rules_text}\n\n"
                              f"YOUR WINNERS\n{_winners_text(winners)}\n\n"
+                             f"COMPETITORS (their websites, read today)\n{inputs.get('_competitors') or '- (none)'}\n\n"
                              f"SALES BRIEF\n{_brief_text(inputs)}\n\nESTIMATE\n{json.dumps(estimate, indent=1)}\n\n"
                              f"CATEGORY GUIDANCE\n{get_niche(inputs['niche'])['guidance']}")
             return normalize_plan(ask(REVIEW_PROMPT, review_prompt, "Plan review"), inputs.get("duration_days"))

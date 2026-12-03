@@ -54,6 +54,7 @@ OWNER_ROUTES = {
     ("DELETE", "/api/brands/{brand_id}"), ("POST", "/api/brands/{brand_id}/check"),
     ("POST", "/api/brands/{brand_id}/winners"), ("POST", "/api/brands/{brand_id}/sync"),
     ("POST", "/api/brands/{brand_id}/products/sync"),
+    ("POST", "/api/competitors/sites"),
 }
 
 
@@ -92,7 +93,10 @@ async def require_auth(request: Request, call_next):
 
     from starlette.concurrency import run_in_threadpool
     path = request.url.path
-    # refuse oversized bodies before reading them (uploads have their own 15 MB limit)
+    # refuse oversized bodies before reading them (uploads have their own 15 MB limit). A body sent in
+    # chunks states no size, so the limit could not be checked; browsers always send one.
+    if "chunked" in request.headers.get("transfer-encoding", "").lower():
+        return JSONResponse({"detail": "Send the size of the request"}, status_code=411)
     size = request.headers.get("content-length", "")
     limit = MAX_UPLOAD_BYTES + 64 * 1024 if "multipart/" in request.headers.get("content-type", "") else MAX_JSON_BYTES
     if size.isdigit() and int(size) > limit:
@@ -157,6 +161,8 @@ ACTIVITY_ROUTES = [
     ("POST", r"/api/brands/(\d+)", "settings", "store_saved", "Store #{0} saved"),
     ("DELETE", r"/api/brands/(\d+)", "settings", "store_deleted", "Store #{0} deleted"),
     ("POST", r"/api/monitor/run", "monitor", "manual_check", "Campaigns checked by hand"),
+    ("POST", r"/api/competitors/sites", "settings", "competitor_sites", "Competitor sites saved"),
+    ("POST", r"/api/competitors/read", "plan", "competitor_read", "Competitor sites read"),
     ("POST", r"/api/alerts/(\d+)/apply", "action", "applied", "Suggestion applied on Meta for alert #{0}"),
     ("POST", r"/api/alerts/(\d+)/(acknowledge|resolve|reopen)", "monitor", "alert", "Alert #{0}: {1}"),
     ("POST", r"/api/actions/(\d+)/undo", "action", "undone", "Change #{0} undone on Meta"),
@@ -407,12 +413,16 @@ def _create_plan(req: PlanRequest, extra: dict | None = None) -> dict:
         try:
             has_pixel = bool(brands.settings_for(s, req.brand_id)["meta_pixel_id"])
             from .meta_sync import winners_for
-            content = generate_plan({**req.model_dump(), "has_pixel": has_pixel,
+            from . import competitors
+            comp_text, comp_shown = competitors.for_plan(req.brand_id, req.product, req.price_usd, req.offer)
+            content = generate_plan({**req.model_dump(), "has_pixel": has_pixel, "_competitors": comp_text,
                                      **{k: extra[k] for k in ("scope", "product_set_name") if k in extra},
                                      **({"max_marketing_cost_per_order_usd": limit_usd} if limit_usd else {})},
                                     e, rules, winners_for(s, req.brand_id))
         except Exception as ex:  # surfaces API/key problems to the UI
             raise HTTPException(502, f"Plan generation failed: {ex}")
+        if comp_shown:
+            content["competitors"] = comp_shown  # what the plan was compared with, shown on the plan
 
         # ads are judged against the owner's limit, else break-even (above it they lose money; the 65% target is
         # the goal, not the point to stop at), whatever the writer proposed
@@ -530,6 +540,8 @@ def edit_plan(plan_id: int, req: EditRequest):
                                 else "This plan is being launched right now; wait a moment")
         content = _validate_plan_content(req.content, p.duration_days)
         previous = p.versions[-1].content  # learn only what changed in this edit
+        if (previous or {}).get("competitors"):  # what the plan was compared with stays with every version
+            content["competitors"] = previous["competitors"]
         try:  # compare like with like: an older version may predate fields the cleanup now adds
             from .planner import PlanError, normalize_plan
             previous = normalize_plan(json.loads(json.dumps(previous)), p.duration_days)
@@ -1406,6 +1418,73 @@ async def upload_product_photo(file: UploadFile = File(...), brand_id: int = 0):
 
 class BrandStyleRequest(BaseModel):
     brand_style: str = Field(default="", max_length=1000)
+
+
+# ---------- competitor websites ----------
+
+class CompetitorSites(BaseModel):
+    sites: list[str] = Field(default_factory=list, max_length=20)
+
+
+class SuggestRequest(BaseModel):
+    q: str = Field(default="", max_length=200)
+    country: str = Field(default="US", max_length=3)
+
+
+def _known_store(brand_id: int) -> None:
+    from . import brands
+    with get_session() as s:
+        if not brands.exists(s, brand_id):
+            raise HTTPException(404, "Store not found")
+
+
+@app.get("/api/competitors")
+def competitor_sites(brand_id: int = 0):
+    from . import competitors
+    _known_store(brand_id)
+    with get_session() as s:
+        listed = competitors.sites(s, brand_id)
+        read = competitors._get_json(s, competitors._key("read", brand_id), {})
+    return {"sites": listed, "read": [read[u] for u in listed if u in read]}
+
+
+@app.post("/api/competitors/sites")
+def save_competitor_sites(req: CompetitorSites, brand_id: int = 0):
+    from . import competitors
+    _known_store(brand_id)
+    with get_session() as s:
+        try:
+            return {"sites": competitors.set_sites(s, brand_id, req.sites)}
+        except competitors.SiteError as ex:
+            raise HTTPException(400, str(ex))
+
+
+@app.post("/api/competitors/read")
+def read_competitor_sites(brand_id: int = 0, q: str = ""):
+    """Reads every listed site now (each takes a few seconds)."""
+    from . import competitors
+    _known_store(brand_id)
+    rows = competitors.refresh(brand_id, competitors.search_words(q), force=True)
+    return {"read": rows}
+
+
+@app.post("/api/competitors/suggest")
+def suggest_competitor_sites(req: SuggestRequest, brand_id: int = 0):
+    from . import competitors, llm
+    from .db import StoreProduct
+    _known_store(brand_id)
+    words = req.q.strip()
+    if not words:  # the store's own products say what it sells
+        with get_session() as s:
+            words = ", ".join(t for (t,) in s.query(StoreProduct.title).filter(StoreProduct.brand_id == brand_id).limit(5))
+    if not words:
+        raise HTTPException(400, "Type what you sell, e.g. leather aprons")
+    try:
+        return {"stores": competitors.suggest(words, req.country)}
+    except usage.BudgetExceeded as ex:
+        raise HTTPException(402, str(ex))
+    except llm.LLMError as ex:
+        raise HTTPException(502, f"Could not get suggestions: {ex}")
 
 
 @app.post("/api/creatives/brand-style")
